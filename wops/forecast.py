@@ -98,3 +98,39 @@ def leaderboard(preds: pd.DataFrame) -> pd.DataFrame:
                      "wape_h8_14": wape(p.loc[p["h"] > 7, "y"], p.loc[p["h"] > 7, "forecast"]),
                      "bias": float((p["forecast"].sum() - p["y"].sum()) / p["y"].sum())})
     return pd.DataFrame(rows).sort_values("wape").reset_index(drop=True)
+
+
+def make_quantile_model(q: float = 0.9) -> RatioModel:
+    return RatioModel(f"p{int(q * 100)}", HistGradientBoostingRegressor(
+        loss="quantile", quantile=q, max_iter=300, learning_rate=0.05, max_leaf_nodes=31,
+        categorical_features=[10, 11], random_state=0))
+
+
+def quantile_coverage(series: pd.DataFrame, q: float = 0.9, weeks: int = 8, horizon: int = HORIZON) -> dict:
+    """Share of backtest days whose actual demand stayed at or under the P-q forecast."""
+    frame = make_frame(series, horizon=horizon)
+    hits, total, uplift = 0, 0, []
+    for origin in backtest_origins(series, weeks, horizon):
+        train = frame[(frame["target_date"] <= origin) & frame["y"].notna()]
+        test = frame[frame["origin"] == origin]
+        upper = make_quantile_model(q).fit(train).predict(test)
+        hits += int((test["y"].to_numpy() <= upper).sum())
+        total += len(test)
+        uplift.append(upper.sum() / test["level_28"].sum())
+    return {"quantile": q, "coverage": hits / total, "rows": total,
+            "mean_upper_vs_level": float(np.mean(uplift))}
+
+
+def forecast_next(series: pd.DataFrame, model_name: str = "xgboost", horizon: int = HORIZON,
+                  q: float | None = 0.9) -> pd.DataFrame:
+    """Train on all history and forecast `horizon` days past the last day."""
+    frame = make_frame(series, horizon=horizon)
+    train = frame[frame["y"].notna()]
+    origin = series["date"].max()
+    future = frame[frame["origin"] == origin].copy()
+    future["forecast"] = make_model(model_name).fit(train).predict(future)
+    if q is not None:
+        future[f"p{int(q * 100)}"] = np.maximum(make_quantile_model(q).fit(train).predict(future),
+                                                future["forecast"])
+    cols = ["site", "category", "target_date", "h", "forecast"] + ([f"p{int(q * 100)}"] if q else [])
+    return future[cols].rename(columns={"target_date": "date"}).reset_index(drop=True)
