@@ -86,7 +86,11 @@ def _advance(queue: deque, capacity: float, now, stage: str, nxt: deque | None) 
     return moved
 
 
-def simulate(start: str = "2024-01-01", days: int = 366, seed: int = 8) -> Result:
+def simulate(start: str = "2024-01-01", days: int = 366, seed: int = 8,
+             staffing: dict | None = None) -> Result:
+    """Run the network. `staffing` maps (site, date) to (pickers, packers) per staffed
+    hour and overrides the trailing-average rule for those days (weekend cuts too).
+    Staffing does not draw random numbers, so demand is identical across scenarios."""
     rng = np.random.default_rng(seed)
     day_index = pd.date_range(start, periods=days, freq="D")
     demand = daily_demand(day_index, rng)
@@ -102,6 +106,9 @@ def simulate(start: str = "2024-01-01", days: int = 366, seed: int = 8) -> Resul
             weekend = day.dayofweek >= 5
             expected = float(np.mean(history[-PLAN_WINDOW_DAYS:]))
             pickers, packers = plan_headcount(s, expected)
+            override = (staffing or {}).get((s.name, day))
+            if override:
+                pickers, packers = override
             day_lines = 0
             hours_orders = {cat: rng.multinomial(demand[(s.name, cat)][d], HOURLY_PROFILE)
                             for cat in CATEGORIES}
@@ -119,7 +126,7 @@ def simulate(start: str = "2024-01-01", days: int = 366, seed: int = 8) -> Resul
                     batches.append(batch)
                     arrived += lines
                 day_lines += arrived
-                pick_cap, pack_cap = _capacity(s, h, weekend, pickers, packers)
+                pick_cap, pack_cap = _capacity(s, h, weekend and not override, pickers, packers)
                 # work finishes at the end of the hour
                 done = now + pd.Timedelta(hours=1)
                 packed = _advance(pack_q, pack_cap, done, "packed", dock_q)
