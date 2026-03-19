@@ -127,19 +127,21 @@ def simulate(start: str = "2024-01-01", days: int = 366, seed: int = 8,
                     arrived += lines
                 day_lines += arrived
                 pick_cap, pack_cap = _capacity(s, h, weekend and not override, pickers, packers)
-                # work finishes at the end of the hour
-                done = now + pd.Timedelta(hours=1)
-                packed = _advance(pack_q, pack_cap, done, "packed", dock_q)
-                picked = _advance(pick_q, pick_cap, done, "picked", pack_q)
+                # trucks leave at the start of the hour with what was packed before it;
+                # picking and packing finish at the end of the hour
                 shipped = 0.0
                 if h in DEPARTURES:
                     shipped = _advance(dock_q, s.truck_capacity[h], now, "dispatched", None)
+                done = now + pd.Timedelta(hours=1)
+                packed = _advance(pack_q, pack_cap, done, "packed", dock_q)
+                picked = _advance(pick_q, pick_cap, done, "picked", pack_q)
                 hourly.append({
                     "site": s.name, "ts": now, "arrived_lines": arrived, "picked_lines": picked,
                     "packed_lines": packed, "dispatched_lines": shipped,
+                    # lines already done on a half-finished batch wait for the next stage
                     "pick_queue": sum(b["_left"] for b in pick_q),
-                    "pack_queue": sum(b["_left"] for b in pack_q),
-                    "dock_queue": sum(b["_left"] for b in dock_q),
+                    "pack_queue": sum(b["_left"] for b in pack_q) + sum(b["lines"] - b["_left"] for b in pick_q),
+                    "dock_queue": sum(b["_left"] for b in dock_q) + sum(b["lines"] - b["_left"] for b in pack_q),
                     "pick_capacity": pick_cap, "pack_capacity": pack_cap,
                 })
             if d == 0:
