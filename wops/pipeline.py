@@ -29,7 +29,7 @@ def run(seed: int = 8, days: int = 366, backtest_weeks: int = 8) -> dict:
 
     nxt = forecast_next(series, best)
     site_next = nxt.groupby(["site", "date"])[["forecast", "p90"]].sum().reset_index()
-    rolling = rolling_forecasts(series, backtest_weeks, best)
+    rolling = rolling_forecasts(preds, best)
     scenario = what_if(rolling, seed=seed)
     log.info("finished in %.1fs", time.perf_counter() - t0)
 
@@ -41,7 +41,7 @@ def run(seed: int = 8, days: int = 366, backtest_weeks: int = 8) -> dict:
         "bottleneck": primary_bottleneck(sim.batches), "weekday": on_time_by_weekday(d),
         "pressure": pressure_days(d),
         "series": series, "backtest": preds, "leaderboard": board, "best_model": best,
-        "coverage": quantile_coverage(series, weeks=backtest_weeks),
+        "coverage": quantile_coverage(preds[preds["model"] == best]),
         "next": nxt, "site_next": site_next, "next_plan": labour_plan(site_next),
         "next_trucks": truck_check(site_next),
         "what_if": scenario,

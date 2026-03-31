@@ -52,8 +52,7 @@ def make_model(name: str):
         return TrailingAverage()
     if name == "hist_gbm":
         return RatioModel(name, HistGradientBoostingRegressor(
-            max_iter=300, learning_rate=0.05, max_leaf_nodes=31, categorical_features=[10, 11],
-            random_state=0))
+            max_iter=150, learning_rate=0.08, max_leaf_nodes=15, random_state=0))
     if name == "xgboost":
         return RatioModel(name, XGBRegressor(
             n_estimators=300, max_depth=5, learning_rate=0.05, subsample=0.8, colsample_bytree=0.8,
@@ -74,17 +73,25 @@ def backtest_origins(series: pd.DataFrame, weeks: int = 8, horizon: int = HORIZO
     return [last_origin - pd.Timedelta(weeks=k) for k in range(weeks - 1, -1, -1)]
 
 
-def backtest(series: pd.DataFrame, models=MODELS, weeks: int = 8, horizon: int = HORIZON) -> pd.DataFrame:
-    """For each weekly origin, train on rows whose target day is on or before the origin."""
+def backtest(series: pd.DataFrame, models=MODELS, weeks: int = 8, horizon: int = HORIZON,
+             q: float | None = 0.9) -> pd.DataFrame:
+    """For each weekly origin, train on rows whose target day is on or before the origin.
+
+    With `q`, a quantile model is fitted once per origin and its forecast is
+    added as a `p90`-style column, so coverage and the what-if replay reuse the
+    same fits instead of training again.
+    """
     frame = make_frame(series, horizon=horizon)
     preds = []
     for origin in backtest_origins(series, weeks, horizon):
         train = frame[(frame["target_date"] <= origin) & frame["y"].notna()]
         test = frame[frame["origin"] == origin]
+        base = test[["site", "category", "origin", "h", "target_date", "y"]]
+        if q is not None:
+            base = base.assign(**{f"p{int(q * 100)}": make_quantile_model(q).fit(train).predict(test)})
         for name in models:
             model = make_model(name).fit(train)
-            preds.append(test[["site", "category", "origin", "h", "target_date", "y"]].assign(
-                model=name, forecast=model.predict(test)))
+            preds.append(base.assign(model=name, forecast=model.predict(test)))
     return pd.concat(preds, ignore_index=True)
 
 
@@ -102,23 +109,15 @@ def leaderboard(preds: pd.DataFrame) -> pd.DataFrame:
 
 def make_quantile_model(q: float = 0.9) -> RatioModel:
     return RatioModel(f"p{int(q * 100)}", HistGradientBoostingRegressor(
-        loss="quantile", quantile=q, max_iter=300, learning_rate=0.05, max_leaf_nodes=31,
-        categorical_features=[10, 11], random_state=0))
+        loss="quantile", quantile=q, max_iter=150, learning_rate=0.08, max_leaf_nodes=15,
+        random_state=0))
 
 
-def quantile_coverage(series: pd.DataFrame, q: float = 0.9, weeks: int = 8, horizon: int = HORIZON) -> dict:
-    """Share of backtest days whose actual demand stayed at or under the P-q forecast."""
-    frame = make_frame(series, horizon=horizon)
-    hits, total, uplift = 0, 0, []
-    for origin in backtest_origins(series, weeks, horizon):
-        train = frame[(frame["target_date"] <= origin) & frame["y"].notna()]
-        test = frame[frame["origin"] == origin]
-        upper = make_quantile_model(q).fit(train).predict(test)
-        hits += int((test["y"].to_numpy() <= upper).sum())
-        total += len(test)
-        uplift.append(upper.sum() / test["level_28"].sum())
-    return {"quantile": q, "coverage": hits / total, "rows": total,
-            "mean_upper_vs_level": float(np.mean(uplift))}
+def quantile_coverage(preds: pd.DataFrame, q: float = 0.9) -> dict:
+    """Share of backtest series-days whose actual stayed at or under the P-q forecast."""
+    col = f"p{int(q * 100)}"
+    rows = preds.drop_duplicates(["site", "category", "origin", "h"])
+    return {"quantile": q, "coverage": float((rows["y"] <= rows[col]).mean()), "rows": len(rows)}
 
 
 def forecast_next(series: pd.DataFrame, model_name: str = "xgboost", horizon: int = HORIZON,

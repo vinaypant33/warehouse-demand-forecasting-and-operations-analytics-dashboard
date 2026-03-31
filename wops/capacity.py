@@ -13,8 +13,6 @@ import numpy as np
 import pandas as pd
 
 from .config import SHIFT_HOURS, site
-from .demand import make_frame
-from .forecast import backtest_origins, make_model, make_quantile_model
 from .kpis import daily
 from .simulate import simulate
 
@@ -47,20 +45,14 @@ def truck_check(site_day_lines: pd.DataFrame, column: str = "p90") -> pd.DataFra
     return pd.DataFrame(rows, columns=["site", "date", "lines", "truck_capacity"])
 
 
-def rolling_forecasts(series: pd.DataFrame, weeks: int = 8, model_name: str = "xgboost",
-                      q: float = 0.9) -> pd.DataFrame:
+def rolling_forecasts(preds: pd.DataFrame, model_name: str = "xgboost") -> pd.DataFrame:
     """Day-ahead to week-ahead forecasts as a planner would have had them: each week is
-    forecast from the origin just before it (h = 1..7), with models trained only on the past."""
-    frame = make_frame(series)
-    rows = []
-    for origin in backtest_origins(series, weeks):
-        train = frame[(frame["target_date"] <= origin) & frame["y"].notna()]
-        test = frame[(frame["origin"] == origin) & (frame["h"] <= 7)].copy()
-        test["forecast"] = make_model(model_name).fit(train).predict(test)
-        test["p90"] = np.maximum(make_quantile_model(q).fit(train).predict(test), test["forecast"])
-        rows.append(test[["site", "category", "target_date", "y", "forecast", "p90"]])
-    out = pd.concat(rows, ignore_index=True).rename(columns={"target_date": "date"})
-    return out.groupby(["site", "date"])[["y", "forecast", "p90"]].sum().reset_index()
+    taken from the backtest origin just before it (h = 1..7), so every model was trained
+    only on the past. Returns lines per site and day."""
+    p = preds[(preds["model"] == model_name) & (preds["h"] <= 7)].copy()
+    p["p90"] = np.maximum(p["p90"], p["forecast"])
+    p = p.rename(columns={"target_date": "date"})
+    return p.groupby(["site", "date"])[["y", "forecast", "p90"]].sum().reset_index()
 
 
 def what_if(site_day: pd.DataFrame, seed: int = 8, column: str = "p90") -> dict:
